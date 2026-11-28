@@ -1,56 +1,61 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() {
-      return request.auth != null && request.auth.token.email != null;
-    }
+    function signedIn() { return request.auth != null; }
+    function email() { return signedIn() && request.auth.token.email != null ? request.auth.token.email.lower() : ''; }
+    function mainAdmin() { return email() == 'kamalpadihar245@gmail.com'; }
+    function presidentAdmin() { return email() == 'shrirashtriyajasmasenapariwar@gmail.com'; }
+    function admin() { return mainAdmin() || presidentAdmin(); }
 
-    function mainAdmin() {
-      return signedIn()
-        && request.auth.token.email.lower() == 'kamalpadihar245@gmail.com';
-    }
-
-    function presidentAdmin() {
-      return signedIn()
-        && request.auth.token.email.lower() == 'shrirashtriyajasmasenapariwar@gmail.com';
-    }
-
-    function adminReader() {
-      return mainAdmin() || presidentAdmin();
-    }
-
-    match /applications/{id} {
-      // Public member application form. Only the listed fields are accepted.
+    // आवेदक केवल नया आवेदन बना सकता है; दस्तावेज़ ID मोबाइल नंबर है।
+    match /applications/{phone} {
       allow create: if request.resource.data.keys().hasOnly([
           'name', 'father', 'phone', 'district', 'tehsil', 'village',
           'position', 'email', 'photoPath', 'status', 'createdAt'
         ])
         && request.resource.data.status == 'pending'
+        && request.resource.data.phone == phone
+        && phone.matches('^[6-9][0-9]{9}$')
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
         && request.resource.data.name.size() <= 80
-        && request.resource.data.phone is string
-        && request.resource.data.phone.matches('^[6-9][0-9]{9}$')
         && request.resource.data.district is string
         && request.resource.data.district.size() > 0
-        && request.resource.data.district.size() <= 100
-        && (!('email' in request.resource.data)
-            || request.resource.data.email is string)
-        && (!('photoPath' in request.resource.data)
-            || request.resource.data.photoPath is string);
-      allow read: if adminReader();
-      allow update, delete: if mainAdmin();
+        && request.resource.data.district.size() <= 100;
+      allow read: if admin();
+      // दोनों अधिकृत एडमिन आवेदन को मंजूर कर सकते हैं; हटाने का अधिकार मुख्य एडमिन के पास है।
+      allow update: if admin()
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'approved'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'memberId', 'approvedAt'])
+        && request.resource.data.memberId is string;
+      allow delete: if mainAdmin();
     }
 
     match /members/{id} {
-      allow read: if adminReader();
-      allow create, update, delete: if mainAdmin();
+      allow read: if admin();
+      // प्रदेश अध्यक्ष को मंजूरी के समय नया सदस्य रिकॉर्ड बनाने की अनुमति है।
+      allow create: if admin();
+      allow update, delete: if mainAdmin();
     }
 
-    // Only minimum details needed for public ID verification are exposed.
+    // QR सत्यापन में केवल नाम, जिला, पद और सदस्य ID रखे जाते हैं। मोबाइल/पता नहीं।
     match /publicMembers/{id} {
-      allow read: if true;
-      allow create, update, delete: if mainAdmin();
+      allow get: if true;
+      allow list: if false;
+      allow create: if admin();
+      allow update, delete: if mainAdmin();
+    }
+
+    // एडमिन खाते/भूमिकाएँ केवल मुख्य एडमिन बदल सकता है।
+    match /adminUsers/{userEmail} {
+      allow read: if mainAdmin() || (signedIn() && email() == userEmail);
+      allow create, update: if mainAdmin()
+        && request.resource.data.keys().hasOnly(['email', 'role', 'active', 'name'])
+        && request.resource.data.email == userEmail
+        && request.resource.data.role in ['president', 'district']
+        && request.resource.data.active is bool;
+      allow delete: if mainAdmin();
     }
   }
 }

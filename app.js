@@ -53,14 +53,33 @@ $('#memberForm').addEventListener('submit', async e => {
     if (!/^[6-9]\d{9}$/.test(d.phone)) throw new Error('सही 10 अंकों का मोबाइल नंबर भरें।');
     ['father','district','tehsil','village','position','email'].forEach(k => { d[k] = String(d[k] || '').trim().slice(0, 100); });
     const file = photoInput?.files?.[0];
+    let uploadedPhotoPath = '';
     if (file) {
       if (!storage) throw new Error('फोटो अपलोड के लिए Firebase Storage चालू करना बाकी है।');
-      const blob = await compressPhoto(file); const path = 'application-photos/' + Date.now() + '-' + d.phone + '.jpg';
-      const ref = storage.ref(path); await ref.put(blob, {contentType:'image/jpeg'}); d.photoPath = path;
+      const blob = await compressPhoto(file);
+      uploadedPhotoPath = 'application-photos/' + Date.now() + '-' + d.phone + '.jpg';
+      const ref = storage.ref(uploadedPhotoPath);
+      await ref.put(blob, {contentType:'image/jpeg'});
+      d.photoPath = uploadedPhotoPath;
     }
     delete d.photo;
     d.status = 'pending'; d.createdAt = firebase.firestore.FieldValue.serverTimestamp();
-    await db.collection('applications').add(d);
+    // मोबाइल नंबर को दस्तावेज़ ID बनाने से एक नंबर का दूसरा आवेदन Firestore में नहीं बन सकेगा।
+    const applicationRef = db.collection('applications').doc(d.phone);
+    // केवल create अनुमति है; existing दस्तावेज़ पढ़ने की अनुमति आवेदक को नहीं दी जाती।
+    // उसी मोबाइल नंबर पर दूसरा set update बनेगा और Firestore Rules उसे अस्वीकार करेंगे।
+    try {
+      await applicationRef.set(d);
+    } catch (writeError) {
+      // यदि आवेदन रिकॉर्ड न बने तो पहले अपलोड की गई फोटो हटाएँ।
+      if (uploadedPhotoPath && storage) {
+        try { await storage.ref(uploadedPhotoPath).delete(); } catch (_) {}
+      }
+      if (writeError && (writeError.code === 'permission-denied' || writeError.code === 'already-exists')) {
+        throw new Error('इस मोबाइल नंबर से आवेदन पहले ही जमा हो चुका है, या सुरक्षा नियम अभी अपडेट नहीं हुए हैं।');
+      }
+      throw writeError;
+    }
     form.reset(); if ($('#photoPreview')) $('#photoPreview').innerHTML = '';
     msg(out, 'आपका आवेदन सफलतापूर्वक जमा हो गया है। एडमिन की जाँच और मंजूरी के बाद सदस्यता सक्रिय होगी।', 'success');
   } catch (err) { msg(out, 'आवेदन जमा नहीं हुआ: ' + (err.message || 'कृपया पुनः प्रयास करें।'), 'error'); }
@@ -93,14 +112,18 @@ async function loadAdmin() {
   const mainEmail = (window.MAIN_ADMIN_EMAIL || '').toLowerCase();
   const presidentEmail = (window.PRESIDENT_ADMIN_EMAIL || '').toLowerCase();
   const isMain = !!mainEmail && email === mainEmail;
-  const isPresident = !!presidentEmail && email === presidentEmail;
+  let isPresident = !!presidentEmail && email === presidentEmail;
+  if (!isMain && !isPresident) {
+    try {
+      const adminDoc = await db.collection('adminUsers').doc(email).get();
+      isPresident = adminDoc.exists && adminDoc.data().active === true && adminDoc.data().role === 'president';
+    } catch (_) { isPresident = false; }
+  }
   if (!isMain && !isPresident) { await auth.signOut(); msg($('#adminMsg'), 'इस ईमेल को एडमिन अनुमति नहीं है।', 'error'); return; }
   currentAdmin = {isMain, isPresident}; $('#adminArea').hidden = false; $('#loginForm').hidden = true;
   $('#adminIdentity').textContent = (isMain ? 'मुख्य एडमिन' : 'प्रदेश अध्यक्ष एडमिन') + ' : ' + currentUser.email;
-  $('#adminRoleNote').textContent = isMain
-    ? 'आप आवेदन मंजूर कर सकते हैं और सदस्य आईडी बना सकते हैं।'
-    : 'आप आवेदन और सक्रिय सदस्यों की सूची देख सकते हैं। मंजूरी का अधिकार केवल मुख्य एडमिन के पास है।';
-  await refreshLists(isMain);
+  // मुख्य एडमिन और प्रदेश अध्यक्ष दोनों आवेदन मंजूर कर सकते हैं।
+  await refreshLists(isMain || isPresident);
 }
 async function refreshLists(canApprove) {
   try {
@@ -132,17 +155,19 @@ async function refreshLists(canApprove) {
     });
   } catch (err) { msg($('#adminMsg'), 'सूची लोड नहीं हुई: '+err.message, 'error'); }
 }
-
 async function approve(id, m) {
-  if (!currentAdmin?.isMain) return alert('केवल मुख्य एडमिन सदस्य मंजूर कर सकता है।');
+  if (!currentAdmin?.isMain && !currentAdmin?.isPresident) return alert('आपको आवेदन मंजूर करने की अनुमति नहीं है।');
   if (!confirm((m.name || 'इस आवेदन') + ' को मंजूर करके सदस्य आईडी बनानी है?')) return;
   const memberId='JASMA-'+Date.now().toString().slice(-8);
   try {
     const record={name:m.name||'',father:m.father||'',phone:m.phone||'',district:m.district||'',tehsil:m.tehsil||'',village:m.village||'',position:m.position||'सदस्य',photoPath:m.photoPath||'',memberId,status:'active',approvedAt:firebase.firestore.FieldValue.serverTimestamp()};
-    await db.collection('members').doc(memberId).set(record);
+    // तीनों बदलाव एक बैच में: कोई एक लिखाई विफल हुई तो आधा-अधूरा सदस्य रिकॉर्ड नहीं बनेगा।
+    const batch = db.batch();
+    batch.set(db.collection('members').doc(memberId), record);
     // सार्वजनिक सत्यापन में केवल न्यूनतम गैर-संवेदनशील विवरण उपलब्ध होगा।
-    await db.collection('publicMembers').doc(memberId).set({name:record.name,district:record.district,position:record.position,memberId,status:'active'});
-    await db.collection('applications').doc(id).update({status:'approved',memberId,approvedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    batch.set(db.collection('publicMembers').doc(memberId), {name:record.name,district:record.district,position:record.position,memberId,status:'active'});
+    batch.update(db.collection('applications').doc(id), {status:'approved',memberId,approvedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    await batch.commit();
     await refreshLists(true); alert('सदस्य मंजूर हुआ। आईडी: '+memberId);
   } catch(e) { alert('कार्रवाई असफल: '+e.message); }
 }

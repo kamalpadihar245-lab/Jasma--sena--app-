@@ -1,23 +1,22 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function adminReader() {
+    function admin() {
       return request.auth != null
         && request.auth.token.email != null
-        && (
-          request.auth.token.email.lower() == 'kamalpadihar245@gmail.com'
-          || request.auth.token.email.lower() == 'shrirashtriyajasmasenapariwar@gmail.com'
-        );
+        && request.auth.token.email.lower() in [
+          'kamalpadihar245@gmail.com',
+          'shrirashtriyajasmasenapariwar@gmail.com'
+        ];
     }
-
+    // आवेदन फोटो: केवल image, अधिकतम 5 MB। नाम timestamp-mobile.jpg रूप में हो।
     match /application-photos/{fileName} {
-      allow read: if adminReader();
-      // Applicants may upload a new compressed JPEG; existing files cannot be overwritten.
+      allow read: if admin();
       allow create: if request.resource != null
-        && resource == null
-        && request.resource.size <= 4718592
-        && request.resource.contentType == 'image/jpeg';
-      allow update, delete: if false;
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*')
+        && fileName.matches('^[0-9]+-[6-9][0-9]{9}\\.jpg$');
+      allow update, delete: if admin();
     }
   }
 }
