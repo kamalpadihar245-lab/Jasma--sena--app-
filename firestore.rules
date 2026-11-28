@@ -7,7 +7,8 @@ service cloud.firestore {
     function presidentAdmin() { return email() == 'shrirashtriyajasmasenapariwar@gmail.com'; }
     function admin() { return mainAdmin() || presidentAdmin(); }
 
-    // आवेदक केवल नया आवेदन बना सकता है; दस्तावेज़ ID मोबाइल नंबर है।
+    // आवेदक केवल नया आवेदन बना सकता है; निजी आवेदन डेटा सार्वजनिक रूप से पढ़ा नहीं जा सकता।
+    // दस्तावेज़ ID मोबाइल नंबर है, इसलिए उसी नंबर से दूसरा create संभव नहीं है।
     match /applications/{phone} {
       allow create: if request.resource.data.keys().hasOnly([
           'name', 'father', 'phone', 'district', 'tehsil', 'village',
@@ -23,31 +24,22 @@ service cloud.firestore {
         && request.resource.data.district.size() > 0
         && request.resource.data.district.size() <= 100;
       allow read: if admin();
-      // दोनों अधिकृत एडमिन आवेदन को मंजूर कर सकते हैं; हटाने का अधिकार मुख्य एडमिन के पास है।
-      allow update: if admin()
-        && resource.data.status == 'pending'
-        && request.resource.data.status == 'approved'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'memberId', 'approvedAt'])
-        && request.resource.data.memberId is string;
-      allow delete: if mainAdmin();
+      allow update, delete: if mainAdmin();
     }
 
     match /members/{id} {
       allow read: if admin();
-      // प्रदेश अध्यक्ष को मंजूरी के समय नया सदस्य रिकॉर्ड बनाने की अनुमति है।
-      allow create: if admin();
-      allow update, delete: if mainAdmin();
+      allow create, update, delete: if mainAdmin();
     }
 
     // QR सत्यापन में केवल नाम, जिला, पद और सदस्य ID रखे जाते हैं। मोबाइल/पता नहीं।
     match /publicMembers/{id} {
       allow get: if true;
       allow list: if false;
-      allow create: if admin();
-      allow update, delete: if mainAdmin();
+      allow create, update, delete: if mainAdmin();
     }
 
-    // एडमिन खाते/भूमिकाएँ केवल मुख्य एडमिन बदल सकता है।
+    // प्रदेश अध्यक्ष की अनुमति ऊपर निर्धारित ईमेल से मिलती है; adminUsers को केवल मुख्य एडमिन बदल सकता है।
     match /adminUsers/{userEmail} {
       allow read: if mainAdmin() || (signedIn() && email() == userEmail);
       allow create, update: if mainAdmin()

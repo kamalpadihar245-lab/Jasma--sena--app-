@@ -52,6 +52,10 @@ $('#memberForm').addEventListener('submit', async e => {
     if (!d.name || d.name.length > 80) throw new Error('कृपया सही नाम भरें।');
     if (!/^[6-9]\d{9}$/.test(d.phone)) throw new Error('सही 10 अंकों का मोबाइल नंबर भरें।');
     ['father','district','tehsil','village','position','email'].forEach(k => { d[k] = String(d[k] || '').trim().slice(0, 100); });
+    // आवेदन दस्तावेज़ का ID मोबाइल नंबर ही है। Firestore Rules में applicant को
+    // केवल create की अनुमति है, इसलिए पुराने नंबर पर दोबारा set करना update होगा
+    // और सर्वर उसे अस्वीकार करेगा। क्लाइंट पर भरोसा नहीं; असली रोक Rules लगाते हैं।
+    const applicationRef = db.collection('applications').doc(d.phone);
     const file = photoInput?.files?.[0];
     let uploadedPhotoPath = '';
     if (file) {
@@ -64,10 +68,8 @@ $('#memberForm').addEventListener('submit', async e => {
     }
     delete d.photo;
     d.status = 'pending'; d.createdAt = firebase.firestore.FieldValue.serverTimestamp();
-    // मोबाइल नंबर को दस्तावेज़ ID बनाने से एक नंबर का दूसरा आवेदन Firestore में नहीं बन सकेगा।
-    const applicationRef = db.collection('applications').doc(d.phone);
-    // केवल create अनुमति है; existing दस्तावेज़ पढ़ने की अनुमति आवेदक को नहीं दी जाती।
-    // उसी मोबाइल नंबर पर दूसरा set update बनेगा और Firestore Rules उसे अस्वीकार करेंगे।
+    // आवेदन का पहला submit create होगा; उसी नंबर का अगला submit update होगा।
+    // Firestore Rules update रोकते हैं, भले कोई व्यक्ति ऐप के client को बदल दे।
     try {
       await applicationRef.set(d);
     } catch (writeError) {
@@ -76,7 +78,7 @@ $('#memberForm').addEventListener('submit', async e => {
         try { await storage.ref(uploadedPhotoPath).delete(); } catch (_) {}
       }
       if (writeError && (writeError.code === 'permission-denied' || writeError.code === 'already-exists')) {
-        throw new Error('इस मोबाइल नंबर से आवेदन पहले ही जमा हो चुका है, या सुरक्षा नियम अभी अपडेट नहीं हुए हैं।');
+        throw new Error('यह मोबाइल नंबर पहले से आवेदन में दर्ज है। एक मोबाइल नंबर से केवल एक आवेदन स्वीकार होगा। यदि आपने पहली बार आवेदन किया है, तो Firebase में firestore.rules प्रकाशित करवाएँ और फिर दोबारा प्रयास करें।');
       }
       throw writeError;
     }
@@ -122,8 +124,7 @@ async function loadAdmin() {
   if (!isMain && !isPresident) { await auth.signOut(); msg($('#adminMsg'), 'इस ईमेल को एडमिन अनुमति नहीं है।', 'error'); return; }
   currentAdmin = {isMain, isPresident}; $('#adminArea').hidden = false; $('#loginForm').hidden = true;
   $('#adminIdentity').textContent = (isMain ? 'मुख्य एडमिन' : 'प्रदेश अध्यक्ष एडमिन') + ' : ' + currentUser.email;
-  // मुख्य एडमिन और प्रदेश अध्यक्ष दोनों आवेदन मंजूर कर सकते हैं।
-  await refreshLists(isMain || isPresident);
+  await refreshLists(isMain);
 }
 async function refreshLists(canApprove) {
   try {
@@ -156,7 +157,7 @@ async function refreshLists(canApprove) {
   } catch (err) { msg($('#adminMsg'), 'सूची लोड नहीं हुई: '+err.message, 'error'); }
 }
 async function approve(id, m) {
-  if (!currentAdmin?.isMain && !currentAdmin?.isPresident) return alert('आपको आवेदन मंजूर करने की अनुमति नहीं है।');
+  if (!currentAdmin?.isMain) return alert('केवल मुख्य एडमिन सदस्य मंजूर कर सकता है।');
   if (!confirm((m.name || 'इस आवेदन') + ' को मंजूर करके सदस्य आईडी बनानी है?')) return;
   const memberId='JASMA-'+Date.now().toString().slice(-8);
   try {
