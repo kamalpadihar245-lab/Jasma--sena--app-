@@ -8,5 +8,5 @@ window.FIREBASE_CONFIG = {
   appId: "1:154692805392:web:384a6d4133527af792bb95",
   measurementId: "G-N1ZM9163YQ"
 };
-window.MAIN_ADMIN_EMAIL = "kamalpadihar245@gmail.com";
-window.PRESIDENT_ADMIN_EMAIL = "shrirashtriyajasmasenapariwar@gmail.com";
+window.MAIN_ADMIN_EMAIL = "Kamalpadihar245@gmail.com";
+window.PRESIDENT_ADMIN_EMAIL = "";

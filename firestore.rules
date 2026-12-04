@@ -2,52 +2,24 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
-    function email() { return signedIn() && request.auth.token.email != null ? request.auth.token.email.lower() : ''; }
-    function mainAdmin() { return email() == 'kamalpadihar245@gmail.com'; }
-    function presidentAdmin() { return email() == 'shrirashtriyajasmasenapariwar@gmail.com'; }
-    function admin() { return mainAdmin() || presidentAdmin(); }
-
-    // आवेदक केवल नया आवेदन बना सकता है; निजी आवेदन डेटा सार्वजनिक रूप से पढ़ा नहीं जा सकता।
-    // दस्तावेज़ ID मोबाइल नंबर है, इसलिए उसी नंबर से दूसरा create संभव नहीं है।
-    match /applications/{phone} {
-      allow create: if request.resource.data.keys().hasOnly([
-          'name', 'father', 'phone', 'district', 'tehsil', 'village',
-          'position', 'email', 'photoPath', 'status', 'createdAt'
-        ])
-        && request.resource.data.status == 'pending'
-        && request.resource.data.phone == phone
-        && phone.matches('^[6-9][0-9]{9}$')
+    function mainAdmin() {
+      return signedIn() && request.auth.token.email == 'Kamalpadihar245@gmail.com';
+    }
+    match /applications/{id} {
+      allow create: if request.resource.data.status == 'pending'
         && request.resource.data.name is string
         && request.resource.data.name.size() > 0
-        && request.resource.data.name.size() <= 80
-        && request.resource.data.district is string
-        && request.resource.data.district.size() > 0
-        && request.resource.data.district.size() <= 100;
-      allow read: if admin();
-      allow update, delete: if mainAdmin();
+        && request.resource.data.phone is string
+        && request.resource.data.phone.matches('^[6-9][0-9]{9}$');
+      allow read, update, delete: if mainAdmin();
     }
-
     match /members/{id} {
-      allow read: if admin();
-      allow create, update, delete: if mainAdmin();
+      allow read, write: if mainAdmin();
     }
-
-    // QR सत्यापन में केवल नाम, जिला, पद और सदस्य ID रखे जाते हैं। मोबाइल/पता नहीं।
+    // सार्वजनिक सत्यापन के लिए अलग संग्रह; इसमें केवल नाम, जिला, पद और आईडी रखें।
     match /publicMembers/{id} {
-      allow get: if true;
-      allow list: if false;
+      allow read: if true;
       allow create, update, delete: if mainAdmin();
-    }
-
-    // प्रदेश अध्यक्ष की अनुमति ऊपर निर्धारित ईमेल से मिलती है; adminUsers को केवल मुख्य एडमिन बदल सकता है।
-    match /adminUsers/{userEmail} {
-      allow read: if mainAdmin() || (signedIn() && email() == userEmail);
-      allow create, update: if mainAdmin()
-        && request.resource.data.keys().hasOnly(['email', 'role', 'active', 'name'])
-        && request.resource.data.email == userEmail
-        && request.resource.data.role in ['president', 'district']
-        && request.resource.data.active is bool;
-      allow delete: if mainAdmin();
     }
   }
 }

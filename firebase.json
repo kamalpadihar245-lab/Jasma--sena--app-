@@ -3,13 +3,8 @@
     "public": ".",
     "ignore": [
       "firebase.json",
-      ".firebaserc",
       "**/.*",
-      "**/node_modules/**",
-      "README-HI.txt",
-      "firestore.rules",
-      "storage.rules",
-      "*.zip"
+      "**/node_modules/**"
     ],
     "cleanUrls": true
   },

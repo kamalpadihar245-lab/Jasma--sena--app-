@@ -23,17 +23,14 @@ if (configured) {
 async function compressPhoto(file) {
   if (!file) return null;
   if (!file.type.startsWith('image/')) throw new Error('कृपया JPG या PNG फोटो चुनें।');
-  if (file.size > 8 * 1024 * 1024) throw new Error('मूल फोटो 8 MB से छोटी चुनें।');
+  if (file.size > 8 * 1024 * 1024) throw new Error('फोटो 8 MB से छोटी चुनें।');
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = url; });
     const scale = Math.min(1, 900 / Math.max(img.width, img.height));
     const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg', .72));
-    if (!blob) throw new Error('फोटो तैयार नहीं हो सकी। दूसरी फोटो चुनें।');
-    if (blob.size > 4.5 * 1024 * 1024) throw new Error('फोटो 4.5 MB से बड़ी है। छोटी फोटो चुनें।');
-    return blob;
+    return await new Promise(resolve => c.toBlob(resolve, 'image/jpeg', .78));
   } finally { URL.revokeObjectURL(url); }
 }
 const photoInput = $('#photo');
@@ -49,39 +46,16 @@ $('#memberForm').addEventListener('submit', async e => {
   try {
     const d = Object.fromEntries(new FormData(form));
     d.name = (d.name || '').trim(); d.phone = (d.phone || '').replace(/\D/g, '');
-    if (!d.name || d.name.length > 80) throw new Error('कृपया सही नाम भरें।');
     if (!/^[6-9]\d{9}$/.test(d.phone)) throw new Error('सही 10 अंकों का मोबाइल नंबर भरें।');
-    ['father','district','tehsil','village','position','email'].forEach(k => { d[k] = String(d[k] || '').trim().slice(0, 100); });
-    // आवेदन दस्तावेज़ का ID मोबाइल नंबर ही है। Firestore Rules में applicant को
-    // केवल create की अनुमति है, इसलिए पुराने नंबर पर दोबारा set करना update होगा
-    // और सर्वर उसे अस्वीकार करेगा। क्लाइंट पर भरोसा नहीं; असली रोक Rules लगाते हैं।
-    const applicationRef = db.collection('applications').doc(d.phone);
     const file = photoInput?.files?.[0];
-    let uploadedPhotoPath = '';
     if (file) {
       if (!storage) throw new Error('फोटो अपलोड के लिए Firebase Storage चालू करना बाकी है।');
-      const blob = await compressPhoto(file);
-      uploadedPhotoPath = 'application-photos/' + Date.now() + '-' + d.phone + '.jpg';
-      const ref = storage.ref(uploadedPhotoPath);
-      await ref.put(blob, {contentType:'image/jpeg'});
-      d.photoPath = uploadedPhotoPath;
+      const blob = await compressPhoto(file); const path = 'application-photos/' + Date.now() + '-' + d.phone + '.jpg';
+      const ref = storage.ref(path); await ref.put(blob, {contentType:'image/jpeg'}); d.photoPath = path;
     }
     delete d.photo;
     d.status = 'pending'; d.createdAt = firebase.firestore.FieldValue.serverTimestamp();
-    // आवेदन का पहला submit create होगा; उसी नंबर का अगला submit update होगा।
-    // Firestore Rules update रोकते हैं, भले कोई व्यक्ति ऐप के client को बदल दे।
-    try {
-      await applicationRef.set(d);
-    } catch (writeError) {
-      // यदि आवेदन रिकॉर्ड न बने तो पहले अपलोड की गई फोटो हटाएँ।
-      if (uploadedPhotoPath && storage) {
-        try { await storage.ref(uploadedPhotoPath).delete(); } catch (_) {}
-      }
-      if (writeError && (writeError.code === 'permission-denied' || writeError.code === 'already-exists')) {
-        throw new Error('यह मोबाइल नंबर पहले से आवेदन में दर्ज है। एक मोबाइल नंबर से केवल एक आवेदन स्वीकार होगा। यदि आपने पहली बार आवेदन किया है, तो Firebase में firestore.rules प्रकाशित करवाएँ और फिर दोबारा प्रयास करें।');
-      }
-      throw writeError;
-    }
+    await db.collection('applications').add(d);
     form.reset(); if ($('#photoPreview')) $('#photoPreview').innerHTML = '';
     msg(out, 'आपका आवेदन सफलतापूर्वक जमा हो गया है। एडमिन की जाँच और मंजूरी के बाद सदस्यता सक्रिय होगी।', 'success');
   } catch (err) { msg(out, 'आवेदन जमा नहीं हुआ: ' + (err.message || 'कृपया पुनः प्रयास करें।'), 'error'); }
@@ -113,14 +87,8 @@ async function loadAdmin() {
   const email = (currentUser.email || '').toLowerCase();
   const mainEmail = (window.MAIN_ADMIN_EMAIL || '').toLowerCase();
   const presidentEmail = (window.PRESIDENT_ADMIN_EMAIL || '').toLowerCase();
-  const isMain = !!mainEmail && email === mainEmail;
-  let isPresident = !!presidentEmail && email === presidentEmail;
-  if (!isMain && !isPresident) {
-    try {
-      const adminDoc = await db.collection('adminUsers').doc(email).get();
-      isPresident = adminDoc.exists && adminDoc.data().active === true && adminDoc.data().role === 'president';
-    } catch (_) { isPresident = false; }
-  }
+  const isMain = email === mainEmail;
+  const isPresident = !!presidentEmail && email === presidentEmail;
   if (!isMain && !isPresident) { await auth.signOut(); msg($('#adminMsg'), 'इस ईमेल को एडमिन अनुमति नहीं है।', 'error'); return; }
   currentAdmin = {isMain, isPresident}; $('#adminArea').hidden = false; $('#loginForm').hidden = true;
   $('#adminIdentity').textContent = (isMain ? 'मुख्य एडमिन' : 'प्रदेश अध्यक्ष एडमिन') + ' : ' + currentUser.email;
@@ -162,13 +130,10 @@ async function approve(id, m) {
   const memberId='JASMA-'+Date.now().toString().slice(-8);
   try {
     const record={name:m.name||'',father:m.father||'',phone:m.phone||'',district:m.district||'',tehsil:m.tehsil||'',village:m.village||'',position:m.position||'सदस्य',photoPath:m.photoPath||'',memberId,status:'active',approvedAt:firebase.firestore.FieldValue.serverTimestamp()};
-    // तीनों बदलाव एक बैच में: कोई एक लिखाई विफल हुई तो आधा-अधूरा सदस्य रिकॉर्ड नहीं बनेगा।
-    const batch = db.batch();
-    batch.set(db.collection('members').doc(memberId), record);
+    await db.collection('members').doc(memberId).set(record);
     // सार्वजनिक सत्यापन में केवल न्यूनतम गैर-संवेदनशील विवरण उपलब्ध होगा।
-    batch.set(db.collection('publicMembers').doc(memberId), {name:record.name,district:record.district,position:record.position,memberId,status:'active'});
-    batch.update(db.collection('applications').doc(id), {status:'approved',memberId,approvedAt:firebase.firestore.FieldValue.serverTimestamp()});
-    await batch.commit();
+    await db.collection('publicMembers').doc(memberId).set({name:record.name,district:record.district,position:record.position,memberId,status:'active'});
+    await db.collection('applications').doc(id).update({status:'approved',memberId,approvedAt:firebase.firestore.FieldValue.serverTimestamp()});
     await refreshLists(true); alert('सदस्य मंजूर हुआ। आईडी: '+memberId);
   } catch(e) { alert('कार्रवाई असफल: '+e.message); }
 }
