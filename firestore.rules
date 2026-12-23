@@ -1,25 +1,83 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function mainAdmin() {
-      return signedIn() && request.auth.token.email == 'Kamalpadihar245@gmail.com';
+    function signedIn() { return request.auth != null && request.auth.token.email != null; }
+    function email() { return request.auth.token.email.lower(); }
+    function mainAdmin() { return signedIn() && email() == 'kamalpadihar245@gmail.com'; }
+    function adminDoc() { return get(/databases/$(database)/documents/adminUsers/$(email())).data; }
+    function presidentAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/adminUsers/$(email()))
+        && adminDoc().active == true && adminDoc().role == 'president';
     }
-    match /applications/{id} {
-      allow create: if request.resource.data.status == 'pending'
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.phone is string
-        && request.resource.data.phone.matches('^[6-9][0-9]{9}$');
-      allow read, update, delete: if mainAdmin();
+    function districtAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/adminUsers/$(email()))
+        && adminDoc().active == true && adminDoc().role == 'district'
+        && adminDoc().district is string && adminDoc().district.size() > 0;
+    }
+    function canSeeDistrict(d) { return mainAdmin() || presidentAdmin() || (districtAdmin() && adminDoc().district == d); }
+    function canApproveDistrict(d) { return mainAdmin() || (districtAdmin() && adminDoc().district == d); }
+
+    match /applications/{phone} {
+      allow create: if request.resource.data.keys().hasOnly([
+          'name','father','phone','district','tehsil','village','position','email','photoPath','status','createdAt'])
+        && request.resource.data.status == 'pending' && request.resource.data.phone == phone
+        && phone.matches('^[6-9][0-9]{9}$') && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+        && request.resource.data.district is string && request.resource.data.district.size() > 0
+        && request.resource.data.district.size() <= 100;
+      allow read: if signedIn() && (mainAdmin() || presidentAdmin() || (districtAdmin() && resource.data.district == adminDoc().district));
+      allow update: if mainAdmin() || (districtAdmin() && resource.data.district == adminDoc().district
+        && request.resource.data.status == 'approved'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','memberId','approvedBy','approvedAt']));
+      allow delete: if false;
     }
     match /members/{id} {
-      allow read, write: if mainAdmin();
+      allow read: if signedIn() && (mainAdmin() || presidentAdmin() || (districtAdmin() && resource.data.district == adminDoc().district));
+      allow create: if mainAdmin() || (districtAdmin() && request.resource.data.district == adminDoc().district);
+      allow update: if mainAdmin();
+      allow delete: if false;
     }
-    // सार्वजनिक सत्यापन के लिए अलग संग्रह; इसमें केवल नाम, जिला, पद और आईडी रखें।
     match /publicMembers/{id} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if mainAdmin() || (districtAdmin()
+        && getAfter(/databases/$(database)/documents/members/$(id)).data.district == adminDoc().district);
+      allow update, delete: if false;
+    }
+    match /posts/{postId} {
       allow read: if true;
-      allow create, update, delete: if mainAdmin();
+      allow create: if mainAdmin()
+        && request.resource.data.keys().hasOnly(['category','title','body','eventDate','eventTime','location','mediaPath','mediaType','createdAt','createdBy'])
+        && request.resource.data.title is string && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 100 && request.resource.data.body is string
+        && request.resource.data.body.size() <= 2000
+        && request.resource.data.category in ['notice','event','photo','video']
+        && request.resource.data.eventDate is string && request.resource.data.eventTime is string
+        && request.resource.data.location is string && request.resource.data.location.size() <= 160;
+      allow update: if mainAdmin();
+      allow delete: if false;
+    }
+    match /adminUsers/{adminEmail} {
+      allow get: if mainAdmin() || (signedIn() && email() == adminEmail);
+      allow list: if mainAdmin();
+      allow create, update: if mainAdmin()
+        && request.resource.data.keys().hasOnly(['email','role','active','name','district'])
+        && request.resource.data.email == adminEmail
+        && request.resource.data.role in ['president','district']
+        && (request.resource.data.role != 'district' || (request.resource.data.district is string && request.resource.data.district.size() > 0));
+      allow delete: if mainAdmin();
+    }
+    match /settings/{settingId} {
+      allow get: if settingId == 'membership';
+      allow list: if false;
+      allow create, update: if mainAdmin() && settingId == 'membership'
+        && request.resource.data.amountRupees is int
+        && request.resource.data.amountRupees >= 1 && request.resource.data.amountRupees <= 100000;
+      allow delete: if false;
+    }
+    match /payments/{paymentId} {
+      allow read: if mainAdmin() || (signedIn() && presidentAdmin());
+      allow write: if false; // केवल सुरक्षित Cloud Functions भुगतान रिकॉर्ड लिखेंगी।
     }
   }
 }
